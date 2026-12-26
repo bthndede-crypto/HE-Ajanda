@@ -45,6 +45,7 @@ body.ingame .credit{display:none}
 .btn.ghost{background:var(--card);color:var(--text);box-shadow:0 4px 0 rgba(0,0,0,.3);border:1px solid var(--line)}
 .btn:disabled{opacity:.45;filter:grayscale(.5)}
 .pill{display:inline-flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:99px;padding:6px 14px}
+.av.big{width:64px;height:64px;font-size:38px}
 .av{display:inline-grid;place-items:center;border-radius:50%;background:var(--c,#555);box-shadow:inset 0 -4px 0 rgba(0,0,0,.2)}
 .pop{animation:pop .45s cubic-bezier(.2,1.6,.4,1) both}
 @keyframes pop{from{transform:scale(.3);opacity:0}}
@@ -228,6 +229,9 @@ body.ingame .credit{display:none}
 .confetti{position:fixed;inset:0;pointer-events:none;z-index:30;overflow:hidden}
 .confetti i{position:absolute;top:-20px;width:12px;height:18px;border-radius:3px;animation:conf linear forwards}
 @keyframes conf{to{transform:translateY(110vh) rotate(720deg)}}
+.melviz{display:flex;gap:1vh;justify-content:center;align-items:flex-end;height:9vh;margin:1vh 0 2vh}
+.melviz i{display:block;width:1.4vh;height:20%;border-radius:1vh;background:linear-gradient(#2ee6ff,#ff3db8);animation:eq .9s ease-in-out infinite alternate}
+@keyframes eq{0%{height:15%}100%{height:100%}}
 </style>
 </head>
 <body>
@@ -238,6 +242,7 @@ body.ingame .credit{display:none}
 <script src="lib/qrcode.js"></script>
 <script src="questions.js"></script>
 <script src="questions2.js"></script>
+<script src="questions3.js"></script>
 <script src="game.js"></script>
 </body>
 </html>

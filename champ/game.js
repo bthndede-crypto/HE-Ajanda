@@ -42,7 +42,13 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const fmt = n => Number(n).toLocaleString('tr-TR', { maximumFractionDigits: 2 });
-const av = (p, cls = '') => `<span class="av ${cls}" style="--c:${p.color}">${esc(p.av)}</span>`;
+const PHOTO_RE = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/;
+const okPhoto = s => typeof s === 'string' && s.length < 40000 && PHOTO_RE.test(s);
+const av = (p, cls = '') => okPhoto(p.photo)
+  ? `<span class="av ${cls}" style="--c:${p.color};background-image:url(${p.photo});background-size:cover;background-position:center"></span>`
+  : `<span class="av ${cls}" style="--c:${p.color}">${esc(p.av)}</span>`;
+const firstEmoji = s => { s = String(s || '').trim(); if (!s) return '';
+  try { return [...new Intl.Segmenter('tr', { granularity: 'grapheme' }).segment(s)][0].segment; } catch (e) { return [...s][0]; } };
 const catById = id => CATS.find(c => c.id === id);
 const rid = () => Math.random().toString(36).slice(2, 10);
 function toast(msg, ms = 2200) {
@@ -86,6 +92,32 @@ function beep(freq = 660, dur = .12, type = 'sine', vol = .15, when = 0) {
     o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + dur + .02);
   } catch (e) {}
 }
+// melodi çalar: "E5/1 D#5/.5 R/1", b = birim süre (sn)
+const NOTE_I = { C: -9, 'C#': -8, D: -7, 'D#': -6, E: -5, F: -4, 'F#': -3, G: -2, 'G#': -1, A: 0, 'A#': 1, B: 2 };
+let melStop = 0;
+const melLen = m => m.n.split(' ').reduce((a, t) => a + +t.split('/')[1], 0) * m.b;
+function playMel(m) {
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    if (AC.state === 'suspended') AC.resume();
+    const id = ++melStop; let t = AC.currentTime + .05;
+    const out = AC.createGain(); out.gain.value = .9; out.connect(AC.destination);
+    m.n.split(' ').forEach(tok => {
+      const [nm, d] = tok.split('/'), dur = +d * m.b;
+      if (nm !== 'R') {
+        const mm = nm.match(/^([A-G]#?)(\d)$/), f = 440 * Math.pow(2, (NOTE_I[mm[1]] + (+mm[2] - 4) * 12) / 12);
+        [[1, 'triangle', .22], [2, 'sine', .06], [3, 'sine', .025]].forEach(([h, ty, v]) => {
+          const o = AC.createOscillator(), g = AC.createGain(), len = Math.max(dur * .95, .12);
+          o.type = ty; o.frequency.value = f * h;
+          g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v, t + .012); g.gain.exponentialRampToValueAtTime(v * .35, t + len * .6); g.gain.exponentialRampToValueAtTime(.0008, t + len + .15);
+          o.connect(g); g.connect(out); o.start(t); o.stop(t + len + .2);
+        });
+      }
+      t += dur;
+    });
+    window.__melEnd = t;
+  } catch (e) {}
+}
 const SFX = {
   join: () => { beep(520, .1, 'triangle'); beep(780, .14, 'triangle', .15, .09); },
   tick: () => beep(1000, .05, 'square', .05),
@@ -94,6 +126,18 @@ const SFX = {
   win: () => [523, 659, 784, 1046, 784, 1046].forEach((f, i) => beep(f, .22, 'triangle', .18, i * .16)),
   hamle: () => { beep(200, .25, 'sawtooth', .08); beep(300, .25, 'sawtooth', .08, .12); },
 };
+
+// ---- sesli okuma (sadece TV, tarayıcının Türkçe sesiyle) ----
+const VOICE = { on: localStorage.getItem('champ_voice') !== '0', v: null };
+function pickVoice() {
+  try { const vs = speechSynthesis.getVoices().filter(v => /^tr/i.test(v.lang));
+    VOICE.v = vs.find(v => /google|yelda|tolga|neural|online/i.test(v.name)) || vs[0] || null; } catch (e) {}
+}
+if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = () => { pickVoice(); if (H.phase === 'lobby') renderHost(); }; }
+function speak(text) {
+  if (!VOICE.on || !VOICE.v || !('speechSynthesis' in window)) return;
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.voice = VOICE.v; u.lang = VOICE.v.lang; u.rate = 1.02; speechSynthesis.speak(u); } catch (e) {}
+}
 
 // ================== landing ==================
 function landing() {
@@ -165,12 +209,12 @@ function hostMsg(conn, m) {
     const name = String(m.name || '').trim().slice(0, 14) || 'Oyuncu';
     if (!p) {
       const used = new Set([...H.players.values()].map(x => x.color));
-      p = { pid: m.pid, name, av: m.av || '⭐', color: COLORS.find(c => !used.has(c)) || pick(COLORS),
+      p = { pid: m.pid, name, av: firstEmoji(m.av) || '⭐', photo: okPhoto(m.photo) ? m.photo : null, color: COLORS.find(c => !used.has(c)) || pick(COLORS),
             score: 0, team: 0, joinedAt: Date.now() };
       if (H.mode === 'team') p.team = smallerTeam();
       H.players.set(m.pid, p);
       SFX.join();
-    } else { p.name = name; p.av = m.av || p.av; }
+    } else { p.name = name; p.av = firstEmoji(m.av) || p.av; p.photo = okPhoto(m.photo) ? m.photo : null; }
     if (p.conn && p.conn !== conn) { try { p.conn.close(); } catch (e) {} }
     p.conn = conn; p.online = true;
     renderHostPartial(); if (H.phase === 'lobby') renderHost();
@@ -180,14 +224,14 @@ function hostMsg(conn, m) {
   const p = [...H.players.values()].find(x => x.conn === conn);
   if (!p) return;
   const G = H.game;
-  if (m.t === 'vote' && H.phase === 'vote') {
+  if (m.t === 'vote' && H.phase === 'vote' && G.voteOpts.includes(m.cat)) {
     G.votes[p.pid] = m.cat; renderHostPartial(); sendView(p);
     if (activePlayers().every(x => G.votes[x.pid])) endPhaseSoon(700);
   }
   if (m.t === 'hamle' && H.phase === 'hamle' && G.hamleBy[p.pid] === null) {
     const h = HAMLE[m.kind]; if (!h) return;
     const target = h.atk ? H.players.get(m.target) : p;
-    if (!target || (h.atk && target.pid === p.pid)) return;
+    if (!target || (h.atk && target.pid === p.pid) || (h.atk && H.mode === 'team' && target.team === p.team)) return;
     G.hamleBy[p.pid] = { kind: m.kind, target: target.pid };
     G.pendingFx.push({ from: p.pid, kind: m.kind, target: target.pid });
     SFX.hamle(); renderHostPartial(); sendView(p);
@@ -252,12 +296,13 @@ function drawQuestion(cat, type) {
   H.game.asked.add(id); markUsed(id);
   if (type === 'c') {
     const order = shuffle([0, 1, 2, 3]);
-    return { id, type, cat, text: raw[0], opts: order.map(k => raw[1 + k]), correct: order.indexOf(0) };
+    return { id, type, cat, text: raw[0], opts: order.map(k => raw[1 + k]), correct: order.indexOf(0), mel: raw[5] || null };
   }
   return { id, type, cat, text: raw[0], answer: raw[1], unit: raw[2] || '' };
 }
 
 function startGame() {
+  H.gameNo = (H.gameNo || 0) + 1;
   if (!activePlayers().length) return toast('Önce en az bir oyuncu katılmalı');
   for (const p of H.players.values()) { p.score = 0; p.delta = 0; }
   H.game = { round: 0, qInRound: 0, qNo: 0, asked: new Set(), recentCats: [], pendingFx: [],
@@ -282,6 +327,7 @@ function resolveVote() {
   if (cat === 'rnd') cat = pick(CATS.filter(c => !G.recentCats.includes(c.id))).id;
   G.cat = cat; G.recentCats = [...G.recentCats, cat].slice(-3);
   setPhase('catshow', T_CATSHOW, nextQuestion);
+  speak((G.wasRandom ? 'Rastgele seçildi: ' : 'Konu: ') + catById(cat).name);
 }
 function hamleChoosers() {
   const G = H.game, res = G.lastResult; if (!res) return [];
@@ -298,7 +344,7 @@ function hamleChoosers() {
 }
 function nextQuestion() {
   const G = H.game;
-  const type = G.qInRound < CHOICE_PER_ROUND ? 'c' : 'n';
+  const type = (G.qInRound < CHOICE_PER_ROUND || !QB[G.cat].n.length) ? 'c' : 'n';
   G.q = drawQuestion(G.cat, type); G.qNo++; G.qInRound++;
   G.key = 'q' + G.qNo; G.ans = {}; G.pendingFx = []; G.hamleBy = {};
   const ch = hamleChoosers();
@@ -318,7 +364,10 @@ function startQuestion() {
   });
   G.mult = G.round === ROUNDS ? 2 : 1;
   const T = G.q.type === 'c' ? T_CHOICE : T_GUESS;
-  const goQ = () => { G.qStart = Date.now(); SFX.go(); setPhase('question', T, reveal); };
+  const goQ = () => { G.qStart = Date.now(); SFX.go(); setPhase('question', T, reveal);
+    const k = G.key;
+    if (G.q.mel) { setTimeout(() => { if (H.phase === 'question' && G.key === k) playMel(G.q.mel); }, 700); const L = melLen(G.q.mel) * 1000, t2 = 700 + L + 1500; if (t2 + L < T) setTimeout(() => { if (H.phase === 'question' && G.key === k) playMel(G.q.mel); }, t2); }
+    else setTimeout(() => { if (H.phase === 'question') speak(G.q.text); }, 450); };
   if (G.fxList.length) setPhase('fxshow', T_FXBANNER, goQ);
   else goQ();
 }
@@ -357,6 +406,7 @@ function reveal() {
   ps.forEach(p => { p.delta = res.gains[p.pid] || 0; p.prevScore = p.score; p.score += p.delta; });
   G.lastResult = res;
   SFX.reveal();
+  setTimeout(() => speak('Doğru cevap: ' + (q.type === 'c' ? q.opts[q.correct] : fmt(q.answer) + (q.unit ? ' ' + q.unit : ''))), 600);
   const endOfRound = G.qInRound >= CHOICE_PER_ROUND + 1;
   setPhase('reveal', T_REVEAL, () => {
     const after = () => G.round >= ROUNDS ? finish() : nextRound();
@@ -386,7 +436,7 @@ function rankOf(p) {
 function viewFor(p) {
   const G = H.game;
   const v = { phase: H.phase, left: leftMs(), total: H.total, mode: H.mode,
-    me: { name: p.name, av: p.av, color: p.color, score: p.score, team: p.team }, code: H.code };
+    me: { name: p.name, av: p.av, photo: p.photo, color: p.color, score: p.score, team: p.team }, code: H.code, gid: H.gameNo || 0 };
   if (H.mode === 'team') v.me.teamName = TEAMS[p.team].icon + ' ' + TEAMS[p.team].name;
   if (!G || H.phase === 'lobby') return v;
   v.round = G.round; v.rounds = ROUNDS; v.final = G.round === ROUNDS;
@@ -399,7 +449,7 @@ function viewFor(p) {
     if (p.pid in G.hamleBy) {
       v.canHamle = true; v.chosen = G.hamleBy[p.pid];
       v.targets = allPlayers().filter(x => x.pid !== p.pid && (H.mode !== 'team' || x.team !== p.team))
-        .map(x => ({ pid: x.pid, name: x.name, av: x.av, color: x.color, score: x.score }));
+        .map(x => ({ pid: x.pid, name: x.name, av: x.av, photo: x.photo, color: x.color, score: x.score }));
     }
   }
   if (H.phase === 'fxshow' || H.phase === 'question') {
@@ -464,11 +514,15 @@ function renderHost() {
       </div>
       <div>
         <img class="logoimg " src="logo.webp" alt="The Champ" style="width:100%;max-width:70vh;display:block;margin:0 auto">
-        <div class="modes"><button data-mode="solo" class="${H.mode === 'solo' ? 'on' : ''}">🙋 Herkes tek</button><button data-mode="team" class="${H.mode === 'team' ? 'on' : ''}">🤝 Takımlı</button></div>
+        <div class="modes"><button data-mode="solo" class="${H.mode === 'solo' ? 'on' : ''}">🙋 Herkes tek</button><button data-mode="team" class="${H.mode === 'team' ? 'on' : ''}">🤝 Takımlı</button><button id="voiceBtn" class="${VOICE.on && VOICE.v ? 'on' : ''}" title="${VOICE.v ? '' : 'Bu cihazda Türkçe ses bulunamadı'}">${VOICE.on && VOICE.v ? '🔊 Sesli okuma' : '🔇 Sessiz'}</button></div>
         <div id="lobbyPlayers">${pl}</div>
         <div class="hostbar"><button class="btn" id="startBtn" ${activePlayers().length ? '' : 'disabled'}>Oyunu Başlat (${activePlayers().length} kişi) ▶</button></div>
         <div class="tip">${ROUNDS} tur · ${TOTAL_Q} soru · yaklaşık 12-15 dakika · her turda konuyu siz oylayın</div>
       </div></div></div></div>`;
+    document.getElementById('voiceBtn').onclick = () => {
+      if (!VOICE.v) { pickVoice(); if (!VOICE.v) return toast('Bu cihazda Türkçe ses yok. Chrome ya da Edge ile açmayı dene.', 3500); }
+      VOICE.on = !VOICE.on; localStorage.setItem('champ_voice', VOICE.on ? '1' : '0'); renderHost(); if (VOICE.on) speak('Sesli okuma açık');
+    };
     app.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
       H.mode = b.dataset.mode;
       if (H.mode === 'team') { let i = 0; shuffle(allPlayers()).forEach(p => p.team = (i++) % 2); }
@@ -526,7 +580,8 @@ function renderHost() {
     const bottom = rev && q.type === 'c'
       ? `<div class="answered">${ranked().filter(p => p.delta).map(p => `<span class="pill">${av(p)} +${fmt(p.delta)}</span>`).join('') || '<div class="subtitle">Bu soruyu kimse bilemedi 😅</div>'}</div>`
       : rev ? '' : `<div class="answered" id="answered"></div>`;
-    main = `<div class="qwrap">${head}<div class="qtext ${rev ? '' : 'pop'}">${esc(q.text)}</div>${body}${bottom}</div>`;
+    const melViz = q.mel && !rev ? `<div class="melviz">${[...Array(14)].map((_, i) => `<i style="animation-delay:${(i * .13) % .9}s"></i>`).join('')}</div>` : '';
+    main = `<div class="qwrap">${head}<div class="qtext ${rev ? '' : 'pop'}">${esc(q.text)}</div>${melViz}${body}${bottom}</div>`;
   }
   if (ph === 'race') {
     let lanes;
@@ -584,6 +639,7 @@ function renderHost() {
   if (ph === 'race') setTimeout(() => app.querySelectorAll('.runner[data-to]').forEach(r => r.style.left = r.dataset.to + '%'), 350);
 }
 function toLobby() {
+  try { speechSynthesis.cancel(); } catch (e) {}
   clearTimeout(H.timer); H.deadline = 0; H.game = null;
   for (const [pid, p] of H.players) if (!p.online) H.players.delete(pid);
   for (const p of H.players.values()) { p.score = 0; p.delta = 0; }
@@ -622,6 +678,7 @@ function phoneStart(kod) {
   P.pid = localStorage.getItem('champ_pid') || rid(); localStorage.setItem('champ_pid', P.pid);
   P.name = localStorage.getItem('champ_name') || '';
   P.av = localStorage.getItem('champ_av') || pick(AVATARS);
+  P.photo = localStorage.getItem('champ_photo') || null;
   P.code = kod || localStorage.getItem('champ_code') || '';
   if (P.name && P.code && localStorage.getItem('champ_live') === P.code) { keepAwake(); return connectPhone(true); } // sayfa yenilendi: otomatik geri bağlan
   joinForm(!!kod);
@@ -636,12 +693,36 @@ function joinForm(hasCode) {
       <div class="phmut">Adın</div>
       <input class="field" id="name" maxlength="14" autocomplete="off" value="${esc(P.name)}" placeholder="Adını yaz">
       <div class="phmut">Karakterini seç</div>
-      <div class="avgrid">${AVATARS.map(a => `<button class="${a === P.av ? 'on' : ''}" data-av="${a}">${a}</button>`).join('')}</div>
+      <div id="avprev" style="display:flex;align-items:center;gap:12px;justify-content:center"></div>
+      <div class="avgrid">${AVATARS.map(a => `<button class="${a === P.av && !P.photo ? 'on' : ''}" data-av="${a}">${a}</button>`).join('')}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%">
+        <label class="btn ghost" style="font-size:16px;padding:10px;text-align:center;cursor:pointer">📷 Fotoğrafım<input type="file" accept="image/*" id="photo" style="display:none"></label>
+        <input class="field" id="emo" maxlength="8" placeholder="✏️ Emoji yaz" style="font-size:16px;padding:10px">
+      </div>
       <button class="btn phbtn" id="go">Katıl 🎉</button>
     </div></div>`;
+  const prev = () => { document.getElementById('avprev').innerHTML = av({ av: P.av, photo: P.photo, color: '#ff3db8' }).replace('class="av ', 'class="av big ') + (P.photo ? '<button class="tinybtn" id="nophoto">Fotoğrafı kaldır</button>' : '');
+    const np = document.getElementById('nophoto'); if (np) np.onclick = () => { P.photo = null; localStorage.removeItem('champ_photo'); prev(); }; };
+  prev();
   app.querySelectorAll('[data-av]').forEach(b => b.onclick = () => {
-    P.av = b.dataset.av; app.querySelectorAll('[data-av]').forEach(x => x.classList.toggle('on', x === b));
+    P.av = b.dataset.av; P.photo = null; localStorage.removeItem('champ_photo');
+    app.querySelectorAll('[data-av]').forEach(x => x.classList.toggle('on', x === b)); prev();
   });
+  document.getElementById('emo').oninput = e => { const f = firstEmoji(e.target.value); if (f) { P.av = f; P.photo = null; app.querySelectorAll('[data-av]').forEach(x => x.classList.remove('on')); prev(); } };
+  document.getElementById('photo').onchange = e => {
+    const f = e.target.files && e.target.files[0]; if (!f) return;
+    const url = URL.createObjectURL(f), img = new Image();
+    img.onload = () => {
+      const S = 112, c = document.createElement('canvas'); c.width = c.height = S;
+      const k = Math.min(img.width, img.height), cx = c.getContext('2d');
+      cx.drawImage(img, (img.width - k) / 2, (img.height - k) / 2, k, k, 0, 0, S, S);
+      P.photo = c.toDataURL('image/jpeg', .72); URL.revokeObjectURL(url);
+      try { localStorage.setItem('champ_photo', P.photo); } catch (x) {}
+      app.querySelectorAll('[data-av]').forEach(x => x.classList.remove('on')); prev();
+    };
+    img.onerror = () => toast('Fotoğraf açılamadı');
+    img.src = url;
+  };
   const code = document.getElementById('code'), name = document.getElementById('name');
   if (hasCode && !P.name) setTimeout(() => name.focus(), 300);
   document.getElementById('go').onclick = () => {
@@ -670,7 +751,7 @@ function connectPhone(first) {
     const timeout = setTimeout(() => { if (!conn.open) { try { conn.close(); } catch (e) {} retry(); } }, 9000);
     conn.on('open', () => {
       clearTimeout(timeout); P.joined = true; phoneStatus(''); localStorage.setItem('champ_live', P.code);
-      conn.send({ t: 'join', pid: P.pid, name: P.name, av: P.av });
+      conn.send({ t: 'join', pid: P.pid, name: P.name, av: P.av, photo: P.photo || null });
     });
     conn.on('data', m => { if (m && m.t === 'view') phoneView(m.v); });
     conn.on('close', () => { if (P.conn === conn) retry(); });
@@ -767,7 +848,7 @@ function phoneView(v) {
     const won = v.rank === 1;
     h = `<div class="phcenter"><div class="result pop">${won ? '👑' : '🎄'}</div><div class="phbig">${won ? 'THE CHAMP sensin!' : 'Şampiyon: ' + esc(v.winner)}</div>
       <div class="phmut">${v.mode === 'team' ? '' : 'Sıran: ' + v.rank + '/' + v.n + ' · '}${fmt(v.me.score)} puan</div><div class="phmut">Mutlu yıllar! 🎆</div></div>`;
-    if (won && P.lastEndKey !== P.key) { P.lastEndKey = P.key; confetti(80); vibrate([100, 50, 100, 50, 200]); }
+    if (won && P.lastEndKey !== P.key + v.gid) { P.lastEndKey = P.key + v.gid; confetti(80); vibrate([100, 50, 100, 50, 200]); }
   }
   app.innerHTML = `<div class="ph">${phTop(v)}${['vote', 'hamle', 'question'].includes(ph) ? phTimer(v) : ''}${h}</div>`;
   phoneTimerStart(v);
