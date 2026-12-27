@@ -8,7 +8,7 @@
 const ROUNDS = 4;                 // tur sayısı
 const CHOICE_PER_ROUND = 3;       // her turda şıklı soru
 const SPD = Math.max(1, +new URLSearchParams(location.search).get('hiz') || 1); // sadece test için hızlandırma
-const T_VOTE = 12000 / SPD, T_CATSHOW = 3500 / SPD, T_HAMLE = 10000 / SPD, T_CHOICE = 20000 / SPD, T_GUESS = 25000 / SPD,
+const T_VOTE = 12000 / SPD, T_CATSHOW = 3500 / SPD, T_HAMLE = 10000 / SPD, T_CHOICE = 15000 / SPD, T_GUESS = 25000 / SPD,
       T_REVEAL = 6500 / SPD, T_BOARD = 7000 / SPD, T_RACE = 5500 / SPD, T_FXBANNER = 2200 / SPD;
 const PTS_BASE = 500, PTS_SPEED = 500;               // doğru cevap: 500 + hıza göre 0-500
 const GUESS_PTS = [800, 500, 300], GUESS_EXACT = 400; // tahmin: en yakın 3 kişi + tam bilme bonusu
@@ -42,6 +42,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const fmt = n => Number(n).toLocaleString('tr-TR', { maximumFractionDigits: 2 });
+// yıl sorularında (birimsiz, 1000-2100 arası tam sayı) binlik ayırıcı kullanma: 1991
+const fq = (q, v) => (!q.unit && Number.isInteger(+q.answer) && q.answer >= 1000 && q.answer <= 2100) ? String(v) : fmt(v);
 const PHOTO_RE = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/;
 const okPhoto = s => typeof s === 'string' && s.length < 40000 && PHOTO_RE.test(s);
 const av = (p, cls = '') => okPhoto(p.photo)
@@ -153,6 +155,16 @@ function pickVoice() {
     VOICE.v = vs.find(v => /google|yelda|tolga|neural|online/i.test(v.name)) || vs[0] || null; } catch (e) {}
 }
 if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = () => { pickVoice(); if (H.phase === 'lobby') renderHost(); }; }
+// sunucu sesi: önceden kaydedilmiş anonslar (ses/*.mp3) ve soru okumaları (ses/q/*.mp3)
+let sayEl = null, sayQ = [];
+function sayStop() { sayQ = []; try { if (sayEl) sayEl.pause(); } catch (e) {} sayEl = null; }
+function say(...names) { sayStop(); if (!VOICE.on) return; sayQ = names.filter(Boolean); sayNext(); }
+function sayNext() {
+  const n = sayQ.shift(); if (!n) { sayEl = null; return; }
+  const a = new Audio('ses/' + n + '.mp3'); sayEl = a;
+  a.onended = a.onerror = () => { if (sayEl === a) sayNext(); };
+  a.play().catch(() => { if (sayEl === a) sayNext(); });
+}
 function speak(text) {
   if (!VOICE.on || !VOICE.v || !('speechSynthesis' in window)) return;
   try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.voice = VOICE.v; u.lang = VOICE.v.lang; u.rate = 1.02; speechSynthesis.speak(u); } catch (e) {}
@@ -195,7 +207,7 @@ function hostStart() {
 }
 
 function openRoom() {
-  ytInit();
+  ytInit(); say('hos');
   const A = 'ABCDEFGHJKLMNPRSTUVYZ';
   H.code = Array.from({ length: 4 }, () => pick(A.split(''))).join('');
   const peer = new Peer(PREFIX + H.code, PEER_OPTS);
@@ -337,6 +349,7 @@ function nextRound() {
   const pool = CATS.filter(c => !G.recentCats.includes(c.id));
   G.voteOpts = shuffle(pool).slice(0, 3).map(c => c.id).concat('rnd');
   G.votes = {};
+  say(G.round === 1 ? 'basla' : '', G.round === ROUNDS ? 'final' : 'tur' + G.round, 'oyla');
   setPhase('vote', T_VOTE, resolveVote);
 }
 function resolveVote() {
@@ -349,7 +362,7 @@ function resolveVote() {
   if (cat === 'rnd') cat = pick(CATS.filter(c => !G.recentCats.includes(c.id))).id;
   G.cat = cat; G.recentCats = [...G.recentCats, cat].slice(-3);
   setPhase('catshow', T_CATSHOW, nextQuestion);
-  speak((G.wasRandom ? 'Rastgele seçildi: ' : 'Konu: ') + catById(cat).name);
+  say(G.wasRandom ? 'rastgele' : '', 'k-' + cat);
 }
 function hamleChoosers() {
   const G = H.game, res = G.lastResult; if (!res) return [];
@@ -370,7 +383,7 @@ function nextQuestion() {
   G.q = drawQuestion(G.cat, type); G.qNo++; G.qInRound++;
   G.key = 'q' + G.qNo; G.ytTry = 0; G.ans = {}; G.pendingFx = []; G.hamleBy = {};
   const ch = hamleChoosers();
-  if (ch.length) { ch.forEach(pid => G.hamleBy[pid] = null); setPhase('hamle', T_HAMLE, startQuestion); }
+  if (ch.length) { ch.forEach(pid => G.hamleBy[pid] = null); say('hamle'); setPhase('hamle', T_HAMLE, startQuestion); }
   else startQuestion();
 }
 function startQuestion() {
@@ -388,9 +401,9 @@ function startQuestion() {
   const T = G.q.type === 'c' ? T_CHOICE : T_GUESS;
   const goQ = () => { G.qStart = Date.now(); SFX.go(); setPhase('question', T, reveal);
     const k = G.key;
-    if (G.q.yt) { G.ytTry = G.ytTry || 0; ytPlay(G.q.yt); }
+    if (G.q.yt) { G.ytTry = G.ytTry || 0; say('dinle'); ytPlay(G.q.yt); }
     else if (G.q.mel) { setTimeout(() => { if (H.phase === 'question' && G.key === k) playMel(G.q.mel); }, 700); const L = melLen(G.q.mel) * 1000, t2 = 700 + L + 1500; if (t2 + L < T) setTimeout(() => { if (H.phase === 'question' && G.key === k) playMel(G.q.mel); }, t2); }
-    else setTimeout(() => { if (H.phase === 'question') speak(G.q.text); }, 450); };
+    else setTimeout(() => { if (H.phase === 'question' && G.key === k) say(G.q.type === 'n' ? 'tahmin' : '', 'q/' + G.q.id); }, 350); };
   if (G.fxList.length) setPhase('fxshow', T_FXBANNER, goQ);
   else goQ();
 }
@@ -429,16 +442,16 @@ function reveal() {
   ps.forEach(p => { p.delta = res.gains[p.pid] || 0; p.prevScore = p.score; p.score += p.delta; });
   G.lastResult = res;
   SFX.reveal();
-  setTimeout(() => speak('Doğru cevap: ' + (q.type === 'c' ? q.opts[q.correct] : fmt(q.answer) + (q.unit ? ' ' + q.unit : ''))), 600);
+  say('sure', 'dogru');
   const endOfRound = G.qInRound >= CHOICE_PER_ROUND + 1;
   setPhase('reveal', T_REVEAL, () => {
     const after = () => G.round >= ROUNDS ? finish() : nextRound();
-    G.raceEnd = endOfRound;
+    G.raceEnd = endOfRound; if (endOfRound) say('yaris');
     if (endOfRound && H.mode === 'team') setPhase('race', T_RACE, () => setPhase('board', T_BOARD, after));
     else setPhase('race', endOfRound ? T_BOARD : T_RACE, endOfRound ? after : nextQuestion);
   });
 }
-function finish() { setPhase('end', 0, null); SFX.win(); confetti(160); }
+function finish() { setPhase('end', 0, null); SFX.win(); confetti(160); setTimeout(() => say('sampiyon'), 900); }
 
 // ---------- sıralama ----------
 function ranked() { return allPlayers().sort((a, b) => b.score - a.score); }
@@ -485,9 +498,9 @@ function viewFor(p) {
   }
   if (H.phase === 'reveal') {
     v.key = G.key + 'r'; v.qtype = G.q.type; v.gain = p.delta; v.answered = !!G.ans[p.pid];
-    v.correctText = G.q.type === 'c' ? G.q.opts[G.q.correct] : fmt(G.q.answer) + (G.q.unit ? ' ' + G.q.unit : '');
+    v.correctText = G.q.type === 'c' ? G.q.opts[G.q.correct] : fq(G.q, G.q.answer) + (G.q.unit ? ' ' + G.q.unit : '');
     v.ok = G.q.type === 'c' ? (G.ans[p.pid]?.v === G.q.correct) : p.delta > 0;
-    if (G.q.type === 'n' && G.ans[p.pid]) v.myAns = fmt(G.ans[p.pid].v);
+    if (G.q.type === 'n' && G.ans[p.pid]) v.myAns = fq(G.q, G.ans[p.pid].v);
   }
   if (H.phase === 'end') { v.winner = H.mode === 'team' ? (() => { const t = teamStats().sort((a, b) => b.score - a.score)[0]; return t.icon + ' ' + t.name; })() : ranked()[0]?.name; }
   return v;
@@ -537,14 +550,13 @@ function renderHost() {
       </div>
       <div>
         <img class="logoimg " src="logo.webp" alt="The Champ" style="width:100%;max-width:70vh;display:block;margin:0 auto">
-        <div class="modes"><button data-mode="solo" class="${H.mode === 'solo' ? 'on' : ''}">🙋 Herkes tek</button><button data-mode="team" class="${H.mode === 'team' ? 'on' : ''}">🤝 Takımlı</button><button id="voiceBtn" class="${VOICE.on && VOICE.v ? 'on' : ''}" title="${VOICE.v ? '' : 'Bu cihazda Türkçe ses bulunamadı'}">${VOICE.on && VOICE.v ? '🔊 Sesli okuma' : '🔇 Sessiz'}</button></div>
+        <div class="modes"><button data-mode="solo" class="${H.mode === 'solo' ? 'on' : ''}">🙋 Herkes tek</button><button data-mode="team" class="${H.mode === 'team' ? 'on' : ''}">🤝 Takımlı</button><button id="voiceBtn" class="${VOICE.on ? 'on' : ''}" title="${VOICE.v ? '' : 'Bu cihazda Türkçe ses bulunamadı'}">${VOICE.on ? '🔊 Sesli okuma' : '🔇 Sessiz'}</button></div>
         <div id="lobbyPlayers">${pl}</div>
         <div class="hostbar"><button class="btn" id="startBtn" ${activePlayers().length ? '' : 'disabled'}>Oyunu Başlat (${activePlayers().length} kişi) ▶</button></div>
         <div class="tip">${ROUNDS} tur · ${TOTAL_Q} soru · yaklaşık 12-15 dakika · her turda konuyu siz oylayın</div>
       </div></div></div></div>`;
     document.getElementById('voiceBtn').onclick = () => {
-      if (!VOICE.v) { pickVoice(); if (!VOICE.v) return toast('Bu cihazda Türkçe ses yok. Chrome ya da Edge ile açmayı dene.', 3500); }
-      VOICE.on = !VOICE.on; localStorage.setItem('champ_voice', VOICE.on ? '1' : '0'); renderHost(); if (VOICE.on) speak('Sesli okuma açık');
+      VOICE.on = !VOICE.on; localStorage.setItem('champ_voice', VOICE.on ? '1' : '0'); renderHost(); if (VOICE.on) say('hos'); else sayStop();
     };
     app.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
       H.mode = b.dataset.mode;
@@ -595,8 +607,8 @@ function renderHost() {
         return `<div class="opt ${rev ? (i === q.correct ? 'ok' : 'dim') : 'fadeup'}" style="--oc:${OPT_COLORS[i]};animation-delay:${i * .08}s"><span class="L">${LETTERS[i]}</span><span>${esc(o)}</span><span class="who">${who}</span></div>`; }).join('')}</div>`;
     } else if (rev) {
       const rows = (G.lastResult.guessRows || []).slice(0, 6);
-      body = `<div class="guessbig pop">${fmt(q.answer)}<span style="font-size:5vh"> ${esc(q.unit)}</span></div>
-        <div class="guesslist">${rows.map(r => { const p = H.players.get(r.pid); return `<div class="grow fadeup">${av(p)} ${esc(p.name)} <span class="v">${fmt(r.v)}</span><span class="pts">${r.g ? '+' + fmt(r.g) : ''}</span></div>`; }).join('') || '<div class="subtitle">Kimse tahmin yapmadı 🙈</div>'}</div>`;
+      body = `<div class="guessbig pop">${fq(q, q.answer)}<span style="font-size:5vh"> ${esc(q.unit)}</span></div>
+        <div class="guesslist">${rows.map(r => { const p = H.players.get(r.pid); return `<div class="grow fadeup">${av(p)} ${esc(p.name)} <span class="v">${fq(q, r.v)}</span><span class="pts">${r.g ? '+' + fmt(r.g) : ''}</span></div>`; }).join('') || '<div class="subtitle">Kimse tahmin yapmadı 🙈</div>'}</div>`;
     } else {
       body = `<div class="subtitle" style="font-size:4vh">✍️ Telefonundan sayıyı yaz. En yakın tahmin kazanır!</div>`;
     }
@@ -662,7 +674,7 @@ function renderHost() {
   if (ph === 'race') setTimeout(() => app.querySelectorAll('.runner[data-to]').forEach(r => r.style.left = r.dataset.to + '%'), 350);
 }
 function toLobby() {
-  try { speechSynthesis.cancel(); } catch (e) {}
+  sayStop();
   clearTimeout(H.timer); H.deadline = 0; H.game = null;
   for (const [pid, p] of H.players) if (!p.online) H.players.delete(pid);
   for (const p of H.players.values()) { p.score = 0; p.delta = 0; }
