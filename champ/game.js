@@ -510,7 +510,7 @@ function reveal() {
   });
   G.lastResult = res;
   SFX.reveal();
-  say('sure', 'dogru');
+  say('sure', 'dogru', 'a/' + q.id);
   const endOfRound = G.qInRound >= CHOICE_PER_ROUND + 1;
   setPhase('reveal', T_REVEAL, () => {
     const after = () => G.round >= ROUNDS ? finish() : nextRound();
