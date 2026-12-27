@@ -32,9 +32,6 @@
   ];
   const names = MELS.map(m => m[0]);
   const shuf = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-  CATS.push({ id: 'melodi', name: 'Melodiyi Bil', icon: '🎶' });
-  QB.melodi = { c: MELS.map(m => ['🎶 Dinle! Bu melodi hangisi?', m[0], ...shuf(names.filter(n => n !== m[0])).slice(0, 3), { b: m[1], n: m[2] }]), n: [] };
-
   CATS.push({ id: 'replik', name: 'Replik & Karakter', icon: '🎭' });
   const R = (q, a, b, c, d) => [q, a, b, c, d];
   const F = 'Bu replik hangi yapımdan?';

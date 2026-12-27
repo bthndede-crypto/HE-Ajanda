@@ -118,6 +118,25 @@ function playMel(m) {
     window.__melEnd = t;
   } catch (e) {}
 }
+// gerçek şarkılar: YouTube oynatıcısı (sadece TV)
+let YTP = null, ytReady = false, ytQueue = null;
+function ytInit() {
+  if (document.getElementById('ytbox')) return;
+  const d = document.createElement('div'); d.id = 'ytbox'; d.innerHTML = '<div id="ytp"></div>'; document.body.appendChild(d);
+  window.onYouTubeIframeAPIReady = () => {
+    YTP = new YT.Player('ytp', { width: 320, height: 180, playerVars: { autoplay: 0, controls: 0, disablekb: 1, fs: 0, rel: 0, playsinline: 1 },
+      events: { onReady: () => { ytReady = true; if (ytQueue) { const q = ytQueue; ytQueue = null; ytPlay(q); } }, onError: ytErr } });
+  };
+  const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = () => toast('YouTube açılamadı: şarkı soruları sessiz kalır'); document.head.appendChild(s);
+}
+function ytPlay(y) { if (!ytReady) { ytQueue = y; return; } try { YTP.unMute(); YTP.setVolume(100); YTP.loadVideoById({ videoId: y.id, startSeconds: y.s }); } catch (e) {} }
+function ytStop() { ytQueue = null; document.body.classList.remove('ytshow'); try { if (ytReady) YTP.stopVideo(); } catch (e) {} }
+function ytErr() { // video çalmıyorsa (kaldırılmış ya da gömme kapalı) başka şarkıya geç
+  const G = H.game; if (!G || H.phase !== 'question' || !G.q || !G.q.yt) return;
+  if ((G.ytTry = (G.ytTry || 0) + 1) > 3) return toast('Şarkı çalınamadı');
+  G.q = drawQuestion(G.cat, 'c'); G.ans = {}; G.key += 'x'; G.qStart = Date.now();
+  setPhase('question', T_CHOICE, reveal); if (G.q.yt) ytPlay(G.q.yt);
+}
 const SFX = {
   join: () => { beep(520, .1, 'triangle'); beep(780, .14, 'triangle', .15, .09); },
   tick: () => beep(1000, .05, 'square', .05),
@@ -176,6 +195,7 @@ function hostStart() {
 }
 
 function openRoom() {
+  ytInit();
   const A = 'ABCDEFGHJKLMNPRSTUVYZ';
   H.code = Array.from({ length: 4 }, () => pick(A.split(''))).join('');
   const peer = new Peer(PREFIX + H.code, PEER_OPTS);
@@ -256,6 +276,8 @@ function smallerTeam() {
 // ---------- zamanlayıcı ----------
 function setPhase(phase, ms, next) {
   H.phase = phase; clearTimeout(H.timer);
+  if (phase !== 'question' && phase !== 'reveal') ytStop();
+  if (phase === 'reveal' && H.game && H.game.q && H.game.q.yt) document.body.classList.add('ytshow');
   H.total = ms || 0; H.deadline = ms ? Date.now() + ms : 0; H.next = next; H.lastTick = -1;
   if (ms) H.timer = setTimeout(() => { H.timer = null; next(); }, ms);
   renderHost(); sendAll();
@@ -296,7 +318,7 @@ function drawQuestion(cat, type) {
   H.game.asked.add(id); markUsed(id);
   if (type === 'c') {
     const order = shuffle([0, 1, 2, 3]);
-    return { id, type, cat, text: raw[0], opts: order.map(k => raw[1 + k]), correct: order.indexOf(0), mel: raw[5] || null };
+    return { id, type, cat, text: raw[0], opts: order.map(k => raw[1 + k]), correct: order.indexOf(0), mel: raw[5] && raw[5].n ? raw[5] : null, yt: raw[5] && raw[5].id ? raw[5] : null };
   }
   return { id, type, cat, text: raw[0], answer: raw[1], unit: raw[2] || '' };
 }
@@ -346,7 +368,7 @@ function nextQuestion() {
   const G = H.game;
   const type = (G.qInRound < CHOICE_PER_ROUND || !QB[G.cat].n.length) ? 'c' : 'n';
   G.q = drawQuestion(G.cat, type); G.qNo++; G.qInRound++;
-  G.key = 'q' + G.qNo; G.ans = {}; G.pendingFx = []; G.hamleBy = {};
+  G.key = 'q' + G.qNo; G.ytTry = 0; G.ans = {}; G.pendingFx = []; G.hamleBy = {};
   const ch = hamleChoosers();
   if (ch.length) { ch.forEach(pid => G.hamleBy[pid] = null); setPhase('hamle', T_HAMLE, startQuestion); }
   else startQuestion();
@@ -366,7 +388,8 @@ function startQuestion() {
   const T = G.q.type === 'c' ? T_CHOICE : T_GUESS;
   const goQ = () => { G.qStart = Date.now(); SFX.go(); setPhase('question', T, reveal);
     const k = G.key;
-    if (G.q.mel) { setTimeout(() => { if (H.phase === 'question' && G.key === k) playMel(G.q.mel); }, 700); const L = melLen(G.q.mel) * 1000, t2 = 700 + L + 1500; if (t2 + L < T) setTimeout(() => { if (H.phase === 'question' && G.key === k) playMel(G.q.mel); }, t2); }
+    if (G.q.yt) { G.ytTry = G.ytTry || 0; ytPlay(G.q.yt); }
+    else if (G.q.mel) { setTimeout(() => { if (H.phase === 'question' && G.key === k) playMel(G.q.mel); }, 700); const L = melLen(G.q.mel) * 1000, t2 = 700 + L + 1500; if (t2 + L < T) setTimeout(() => { if (H.phase === 'question' && G.key === k) playMel(G.q.mel); }, t2); }
     else setTimeout(() => { if (H.phase === 'question') speak(G.q.text); }, 450); };
   if (G.fxList.length) setPhase('fxshow', T_FXBANNER, goQ);
   else goQ();
@@ -580,7 +603,7 @@ function renderHost() {
     const bottom = rev && q.type === 'c'
       ? `<div class="answered">${ranked().filter(p => p.delta).map(p => `<span class="pill">${av(p)} +${fmt(p.delta)}</span>`).join('') || '<div class="subtitle">Bu soruyu kimse bilemedi 😅</div>'}</div>`
       : rev ? '' : `<div class="answered" id="answered"></div>`;
-    const melViz = q.mel && !rev ? `<div class="melviz">${[...Array(14)].map((_, i) => `<i style="animation-delay:${(i * .13) % .9}s"></i>`).join('')}</div>` : '';
+    const melViz = (q.mel || q.yt) && !rev ? `<div class="melviz">${[...Array(14)].map((_, i) => `<i style="animation-delay:${(i * .13) % .9}s"></i>`).join('')}</div>` : '';
     main = `<div class="qwrap">${head}<div class="qtext ${rev ? '' : 'pop'}">${esc(q.text)}</div>${melViz}${body}${bottom}</div>`;
   }
   if (ph === 'race') {

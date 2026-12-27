@@ -232,6 +232,8 @@ body.ingame .credit{display:none}
 .melviz{display:flex;gap:1vh;justify-content:center;align-items:flex-end;height:9vh;margin:1vh 0 2vh}
 .melviz i{display:block;width:1.4vh;height:20%;border-radius:1vh;background:linear-gradient(#2ee6ff,#ff3db8);animation:eq .9s ease-in-out infinite alternate}
 @keyframes eq{0%{height:15%}100%{height:100%}}
+#ytbox{position:fixed;right:2vh;bottom:6vh;width:320px;height:180px;opacity:0;pointer-events:none;z-index:5;border-radius:14px;overflow:hidden;transition:opacity .4s}
+body.ytshow #ytbox{opacity:1;box-shadow:0 0 0 3px #ff3db8}
 </style>
 </head>
 <body>
@@ -243,6 +245,7 @@ body.ingame .credit{display:none}
 <script src="questions.js"></script>
 <script src="questions2.js"></script>
 <script src="questions3.js"></script>
+<script src="questions4.js"></script>
 <script src="game.js"></script>
 </body>
 </html>
