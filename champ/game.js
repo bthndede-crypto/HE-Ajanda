@@ -43,6 +43,7 @@ const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { c
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const fmt = n => Number(n).toLocaleString('tr-TR', { maximumFractionDigits: 2 });
 // yıl sorularında (birimsiz, 1000-2100 arası tam sayı) binlik ayırıcı kullanma: 1991
+const sg = n => (n > 0 ? '+' : '') + fmt(n);
 const fq = (q, v) => (!q.unit && Number.isInteger(+q.answer) && q.answer >= 1000 && q.answer <= 2100) ? String(v) : fmt(v);
 const PHOTO_RE = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/;
 const okPhoto = s => typeof s === 'string' && s.length < 40000 && PHOTO_RE.test(s);
@@ -120,6 +121,47 @@ function playMel(m) {
     window.__melEnd = t;
   } catch (e) {}
 }
+// gerilim müziği (soru süresince, son 5 saniyede hızlanır)
+let tense = null;
+function tenseStart(T) {
+  tenseStop();
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume();
+    const g = AC.createGain(); g.gain.value = .55; g.connect(AC.destination);
+    const t0 = AC.currentTime + .05, dur = T / 1000, osc = [];
+    const note = (f, t, d, v, ty) => { const o = AC.createOscillator(), e = AC.createGain(); o.type = ty; o.frequency.value = f; e.gain.setValueAtTime(v, t); e.gain.exponentialRampToValueAtTime(.001, t + d); o.connect(e); e.connect(g); o.start(t); o.stop(t + d + .02); osc.push(o); };
+    const seq = [110, 110, 131, 110, 147, 110, 131, 98]; let t = 0, i = 0;
+    while (t < dur - .05) {
+      const hurry = dur - t <= 5, step = hurry ? .25 : .5;
+      note(seq[i % 8] * (hurry ? 2 : 1), t0 + t, step * .9, hurry ? .15 : .1, 'triangle');
+      if (i % 2 === 0) note(55, t0 + t, .14, .22, 'sine');
+      t += step; i++;
+    }
+    tense = { g, osc };
+  } catch (e) {}
+}
+function tenseStop() { if (!tense) return; try { tense.g.gain.value = 0; tense.osc.forEach(o => { try { o.stop(); } catch (e) {} }); tense.g.disconnect(); } catch (e) {} tense = null; }
+
+// yılbaşı geri sayımı (TV): son 10 dakikada köşede sayaç, gece yarısı kutlama
+const NY_TEST = +(new URLSearchParams(location.search).get('ny') || 0), NY_T0 = Date.now();
+let nyDone = false;
+function nyTick() {
+  const now = new Date(); let left;
+  if (NY_TEST) left = NY_TEST - (Date.now() - NY_T0) / 1000;
+  else { const y = now.getMonth() === 0 && now.getDate() === 1 && now.getHours() === 0 && now.getMinutes() < 2 ? now.getFullYear() : now.getFullYear() + 1; left = (new Date(y, 0, 1).getTime() - now.getTime()) / 1000; }
+  let el = document.getElementById('ny');
+  if (left > 600 || left < -25) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'ny'; document.body.appendChild(el); }
+  if (left > 0) {
+    const s = Math.ceil(left); el.className = s <= 10 ? 'big' : '';
+    el.textContent = s <= 10 ? String(s) : `🎆 Yeni yıla ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    if (s <= 10 && el.dataset.s !== String(s)) { el.dataset.s = String(s); beep(880, .15, 'triangle', .2); }
+  } else {
+    el.className = 'party'; el.innerHTML = '🎆 MUTLU YILLAR! 🎆<small>' + (NY_TEST ? new Date().getFullYear() + 1 : new Date().getFullYear()) + '</small>';
+    if (!nyDone) { nyDone = true; SFX.win(); confetti(220); setTimeout(() => confetti(220), 1500); setTimeout(() => confetti(220), 3200); }
+  }
+}
+
 // gerçek şarkılar: YouTube oynatıcısı (sadece TV)
 let YTP = null, ytReady = false, ytQueue = null;
 function ytInit() {
@@ -202,7 +244,7 @@ function hostStart() {
   keepAwake(); beep(1, .01, 'sine', .001); // ses izni
   app.innerHTML = `<div class="landing"><img class="logoimg pop" src="logo.webp" alt="The Champ" style="width:min(80vw,520px)"><div class="sub">Oda hazırlanıyor…</div></div>`;
   openRoom();
-  setInterval(hostTick, 200);
+  setInterval(hostTick, 200); setInterval(nyTick, 500);
   window.addEventListener('beforeunload', e => { if (H.phase !== 'lobby' && H.phase !== 'boot') { e.preventDefault(); e.returnValue = ''; } });
 }
 
@@ -269,6 +311,10 @@ function hostMsg(conn, m) {
     SFX.hamle(); renderHostPartial(); sendView(p);
     if (Object.values(G.hamleBy).every(v => v)) endPhaseSoon(800);
   }
+  if (m.t === 'bet' && H.phase === 'bet' && G.bets && !G.bets[p.pid] && [10, 30, 50].includes(m.pct)) {
+    G.bets[p.pid] = m.pct; SFX.hamle(); renderHost(); sendView(p);
+    if (activePlayers().every(x => G.bets[x.pid])) endPhaseSoon(800);
+  }
   if (m.t === 'ans' && H.phase === 'question' && m.key === G.key && !G.ans[p.pid]) {
     const q = G.q;
     let val;
@@ -289,6 +335,7 @@ function smallerTeam() {
 function setPhase(phase, ms, next) {
   H.phase = phase; clearTimeout(H.timer);
   if (phase !== 'question' && phase !== 'reveal') ytStop();
+  if (phase !== 'question') tenseStop();
   if (phase === 'reveal' && H.game && H.game.q && H.game.q.yt) document.body.classList.add('ytshow');
   H.total = ms || 0; H.deadline = ms ? Date.now() + ms : 0; H.next = next; H.lastTick = -1;
   if (ms) H.timer = setTimeout(() => { H.timer = null; next(); }, ms);
@@ -303,7 +350,7 @@ function endPhaseSoon(ms) {
 }
 const leftMs = () => Math.max(0, H.deadline - Date.now());
 function hostTick() {
-  if (!H.deadline) return;
+  if (!H.deadline) { document.body.classList.remove('hurry'); return; }
   const l = leftMs(), frac = H.total ? l / H.total : 0;
   const sec = Math.ceil(l / 1000);
   document.querySelectorAll('[data-left]').forEach(e => e.textContent = sec);
@@ -311,6 +358,7 @@ function hostTick() {
   const ring = document.getElementById('ring');
   if (ring) ring.style.strokeDashoffset = String(283 * (1 - frac));
   if (H.phase === 'question' && sec <= 5 && sec > 0 && sec !== H.lastTick) { H.lastTick = sec; SFX.tick(); }
+  document.body.classList.toggle('hurry', H.phase === 'question' && sec <= 5 && sec > 0);
 }
 
 // ---------- oyun akışı ----------
@@ -338,14 +386,14 @@ function drawQuestion(cat, type) {
 function startGame() {
   H.gameNo = (H.gameNo || 0) + 1;
   if (!activePlayers().length) return toast('Önce en az bir oyuncu katılmalı');
-  for (const p of H.players.values()) { p.score = 0; p.delta = 0; }
+  for (const p of H.players.values()) { p.score = 0; p.delta = 0; p.streak = 0; p.streakBonus = 0; p.betDelta = 0; }
   H.game = { round: 0, qInRound: 0, qNo: 0, asked: new Set(), recentCats: [], pendingFx: [],
              votes: {}, voteOpts: [], cat: null, q: null, ans: {}, key: '', fx: {}, hamleBy: {}, lastResult: null };
   SFX.go(); nextRound();
 }
 const TOTAL_Q = ROUNDS * (CHOICE_PER_ROUND + 1);
 function nextRound() {
-  const G = H.game; G.round++; G.qInRound = 0;
+  const G = H.game; G.round++; G.qInRound = 0; G.rs = { t: {}, hit: {}, guess: null }; G.awards = [];
   const pool = CATS.filter(c => !G.recentCats.includes(c.id));
   G.voteOpts = shuffle(pool).slice(0, 3).map(c => c.id).concat('rnd');
   G.votes = {};
@@ -364,6 +412,10 @@ function resolveVote() {
   setPhase('catshow', T_CATSHOW, nextQuestion);
   say(G.wasRandom ? 'rastgele' : '', 'k-' + cat);
 }
+function leaderPid() { // bireysel modda tek başına lider olan oyuncu
+  if (H.mode !== 'solo') return null; const r = ranked();
+  return r.length >= 3 && r[0].score > 0 && r[0].score > r[1].score ? r[0].pid : null;
+}
 function hamleChoosers() {
   const G = H.game, res = G.lastResult; if (!res) return [];
   const act = activePlayers(); if (act.length < 2) return [];
@@ -379,9 +431,12 @@ function hamleChoosers() {
 }
 function nextQuestion() {
   const G = H.game;
-  const type = (G.qInRound < CHOICE_PER_ROUND || !QB[G.cat].n.length) ? 'c' : 'n';
+  const last = G.qNo + 1 === TOTAL_Q; // oyunun son sorusu: final düellosu (şıklı + bahis)
+  const type = (G.qInRound < CHOICE_PER_ROUND || !QB[G.cat].n.length || last) ? 'c' : 'n';
   G.q = drawQuestion(G.cat, type); G.qNo++; G.qInRound++;
-  G.key = 'q' + G.qNo; G.ytTry = 0; G.ans = {}; G.pendingFx = []; G.hamleBy = {};
+  G.key = 'q' + G.qNo; G.ytTry = 0; G.ans = {}; G.pendingFx = []; G.hamleBy = {}; G.bets = null;
+  if (last && activePlayers().some(p => p.score > 0)) { G.bets = {}; SFX.go(); return setPhase('bet', T_HAMLE * 1.2, startQuestion); }
+  G.leader = leaderPid();
   const ch = hamleChoosers();
   if (ch.length) { ch.forEach(pid => G.hamleBy[pid] = null); say('hamle'); setPhase('hamle', T_HAMLE, startQuestion); }
   else startQuestion();
@@ -389,13 +444,15 @@ function nextQuestion() {
 function startQuestion() {
   const G = H.game;
   // hamleleri uygula
-  G.fx = {}; G.shield = {}; G.double = {}; G.fxList = [];
+  G.fx = {}; G.shield = {}; G.double = {}; G.fxList = []; G.fxHard = {};
   G.pendingFx.filter(f => f.kind === 'shield').forEach(f => G.shield[f.target] = true);
   G.pendingFx.forEach(f => {
     if (f.kind === 'double') { G.double[f.target] = true; G.fxList.push(f); return; }
     if (f.kind === 'shield') { G.fxList.push(f); return; }
     if (G.shield[f.target]) { G.fxList.push({ ...f, blocked: true }); return; }
     (G.fx[f.target] = G.fx[f.target] || []).push(f.kind); G.fxList.push(f);
+    G.rs.hit[f.target] = (G.rs.hit[f.target] || 0) + 1;
+    if (f.target === G.leader) G.fxHard[f.target] = true; // lider hedefte: ona gelen hamle 2 kat güçlü
   });
   G.mult = G.round === ROUNDS ? 2 : 1;
   const T = G.q.type === 'c' ? T_CHOICE : T_GUESS;
@@ -403,7 +460,7 @@ function startQuestion() {
     const k = G.key;
     if (G.q.yt) { G.ytTry = G.ytTry || 0; say('dinle'); ytPlay(G.q.yt); }
     else if (G.q.mel) { setTimeout(() => { if (H.phase === 'question' && G.key === k) playMel(G.q.mel); }, 700); const L = melLen(G.q.mel) * 1000, t2 = 700 + L + 1500; if (t2 + L < T) setTimeout(() => { if (H.phase === 'question' && G.key === k) playMel(G.q.mel); }, t2); }
-    else setTimeout(() => { if (H.phase === 'question' && G.key === k) say(G.q.type === 'n' ? 'tahmin' : '', 'q/' + G.q.id); }, 350); };
+    else { tenseStart(T); setTimeout(() => { if (H.phase === 'question' && G.key === k) say(G.q.type === 'n' ? 'tahmin' : '', 'q/' + G.q.id); }, 350); } };
   if (G.fxList.length) setPhase('fxshow', T_FXBANNER, goQ);
   else goQ();
 }
@@ -439,7 +496,18 @@ function reveal() {
     res.fastest = withAns.filter(x => res.gains[x.p.pid] > 0).map(x => x.p.pid);
     res.guessRows = withAns.map(x => ({ pid: x.p.pid, v: G.ans[x.p.pid].v, g: res.gains[x.p.pid] }));
   }
-  ps.forEach(p => { p.delta = res.gains[p.pid] || 0; p.prevScore = p.score; p.score += p.delta; });
+  // tur istatistikleri (ödüller için)
+  if (q.type === 'c') res.fastest.forEach(pid => { const t = G.rs.t[pid] = G.rs.t[pid] || [0, 0]; t[0] += G.ans[pid].ms; t[1]++; });
+  else if (res.guessRows && res.guessRows.length) G.rs.guess = res.guessRows[0].pid;
+  ps.forEach(p => {
+    const ok = (res.gains[p.pid] || 0) > 0;
+    // seri bonusu: üst üste 3 ve fazlası
+    p.streak = ok ? (p.streak || 0) + 1 : 0; p.streakBonus = p.streak >= 3 ? 100 * G.mult : 0;
+    // final düellosu: ortaya konan puan
+    p.betDelta = 0;
+    if (G.bets && G.bets[p.pid]) { const stake = Math.round(p.score * G.bets[p.pid] / 100 / 10) * 10; p.betDelta = ok ? stake : -stake; }
+    p.delta = (res.gains[p.pid] || 0) + p.streakBonus + p.betDelta; p.prevScore = p.score; p.score = Math.max(0, p.score + p.delta);
+  });
   G.lastResult = res;
   SFX.reveal();
   say('sure', 'dogru');
@@ -447,6 +515,17 @@ function reveal() {
   setPhase('reveal', T_REVEAL, () => {
     const after = () => G.round >= ROUNDS ? finish() : nextRound();
     G.raceEnd = endOfRound; if (endOfRound) say('yaris');
+    if (endOfRound) { // tur sonu ödülleri
+      const A = [], nm = pid => H.players.get(pid);
+      const fast = Object.entries(G.rs.t).map(([pid, t]) => [pid, t[0] / t[1]]).sort((a, b) => a[1] - b[1])[0];
+      if (fast && nm(fast[0])) A.push({ ic: '⚡', t: 'En hızlı parmak', p: fast[0], x: (fast[1] / 1000).toFixed(1).replace('.', ',') + ' sn' });
+      if (G.rs.guess && nm(G.rs.guess)) A.push({ ic: '🍀', t: 'Keskin tahminci', p: G.rs.guess });
+      const hit = Object.entries(G.rs.hit).sort((a, b) => b[1] - a[1])[0];
+      if (hit && nm(hit[0])) A.push({ ic: '🧊', t: 'Turun kurbanı', p: hit[0], x: hit[1] + ' hamle yedi' });
+      const st = allPlayers().filter(p => p.streak >= 3).sort((a, b) => b.streak - a.streak)[0];
+      if (st) A.push({ ic: '🔥', t: 'Alev aldı', p: st.pid, x: st.streak + ' seri' });
+      G.awards = A;
+    }
     if (endOfRound && H.mode === 'team') setPhase('race', T_RACE, () => setPhase('board', T_BOARD, after));
     else setPhase('race', endOfRound ? T_BOARD : T_RACE, endOfRound ? after : nextQuestion);
   });
@@ -485,10 +564,12 @@ function viewFor(p) {
     if (p.pid in G.hamleBy) {
       v.canHamle = true; v.chosen = G.hamleBy[p.pid];
       v.targets = allPlayers().filter(x => x.pid !== p.pid && (H.mode !== 'team' || x.team !== p.team))
-        .map(x => ({ pid: x.pid, name: x.name, av: x.av, photo: x.photo, color: x.color, score: x.score }));
+        .map(x => ({ pid: x.pid, name: x.name, av: x.av, photo: x.photo, color: x.color, score: x.score, lead: x.pid === G.leader }));
     }
   }
+  if (H.phase === 'bet') { v.key = G.key + 'b'; v.bet = G.bets[p.pid] || 0; v.cat = catById(G.cat); }
   if (H.phase === 'fxshow' || H.phase === 'question') {
+    v.fxHard = !!G.fxHard[p.pid]; v.streak = p.streak || 0;
     v.key = G.key; v.cat = catById(G.cat); v.qtype = G.q.type; v.qNo = G.qNo; v.totalQ = TOTAL_Q;
     v.text = G.q.text; v.unit = G.q.unit;
     if (G.q.type === 'c') v.opts = G.q.opts;
@@ -497,6 +578,7 @@ function viewFor(p) {
     v.answered = !!G.ans[p.pid]; v.myAns = G.ans[p.pid]?.v;
   }
   if (H.phase === 'reveal') {
+    v.streak = p.streak || 0; v.streakBonus = p.streakBonus || 0; v.betDelta = p.betDelta || 0;
     v.key = G.key + 'r'; v.qtype = G.q.type; v.gain = p.delta; v.answered = !!G.ans[p.pid];
     v.correctText = G.q.type === 'c' ? G.q.opts[G.q.correct] : fq(G.q, G.q.answer) + (G.q.unit ? ' ' + G.q.unit : '');
     v.ok = G.q.type === 'c' ? (G.ans[p.pid]?.v === G.q.correct) : p.delta > 0;
@@ -589,6 +671,14 @@ function renderHost() {
       <div class="bigtitle">Hamle Zamanı!</div>
       <div class="subtitle">Önceki soruda en hızlılar${H.mode === 'solo' && activePlayers().length >= 3 ? ' ve sonuncu' : ''} rakiplerine bir sürpriz hazırlıyor…</div>
       <div class="players" id="hamlers" style="margin-top:4vh">${names.map(p => `<div class="pchip">${av(p)}${esc(p.name)} <span>${G.hamleBy[p.pid] ? '✅' : '🤔'}</span></div>`).join('')}</div>
+      ${G.leader && H.players.get(G.leader) ? `<div class="subtitle" style="margin-top:3vh;color:#ffd166">🎯 Lider hedefte: <b>${esc(H.players.get(G.leader).name)}</b>. Ona yapılan hamle 2 kat güçlü!</div>` : ''}
+      <div class="timerbar"><i data-bar></i></div>`;
+  }
+  if (ph === 'bet') {
+    main = `<div class="pop" style="font-size:15vh;text-align:center">🎰</div>
+      <div class="bigtitle">Final Düellosu!</div>
+      <div class="subtitle">Son soru geliyor. Puanının ne kadarını ortaya koyuyorsun? Bilirsen kazanırsın, bilemezsen kaybedersin.</div>
+      <div class="players" style="margin-top:4vh">${allPlayers().map(p => `<div class="pchip">${av(p)}${esc(p.name)} <span>${G.bets[p.pid] ? '🔒' : '🤔'}</span></div>`).join('')}</div>
       <div class="timerbar"><i data-bar></i></div>`;
   }
   if (ph === 'fxshow') {
@@ -613,7 +703,7 @@ function renderHost() {
       body = `<div class="subtitle" style="font-size:4vh">✍️ Telefonundan sayıyı yaz. En yakın tahmin kazanır!</div>`;
     }
     const bottom = rev && q.type === 'c'
-      ? `<div class="answered">${ranked().filter(p => p.delta).map(p => `<span class="pill">${av(p)} +${fmt(p.delta)}</span>`).join('') || '<div class="subtitle">Bu soruyu kimse bilemedi 😅</div>'}</div>`
+      ? `<div class="answered">${ranked().filter(p => p.delta).map(p => `<span class="pill">${av(p)} ${sg(p.delta)}${p.streak >= 3 ? ' 🔥' + p.streak : ''}${p.betDelta ? ' 🎰' : ''}</span>`).join('') || '<div class="subtitle">Bu soruyu kimse bilemedi 😅</div>'}</div>`
       : rev ? '' : `<div class="answered" id="answered"></div>`;
     const melViz = (q.mel || q.yt) && !rev ? `<div class="melviz">${[...Array(14)].map((_, i) => `<i style="animation-delay:${(i * .13) % .9}s"></i>`).join('')}</div>` : '';
     main = `<div class="qwrap">${head}<div class="qtext ${rev ? '' : 'pop'}">${esc(q.text)}</div>${melViz}${body}${bottom}</div>`;
@@ -633,10 +723,11 @@ function renderHost() {
     main = `<div class="bigtitle fadeup" style="font-size:6vh;margin-bottom:.6vh">${G.raceEnd ? G.round + '. Tur sonu' : 'Yarış durumu'}</div>
       <div class="subtitle" style="margin-bottom:2.5vh">${remaining ? `Kalan soru: ${remaining}${G.round === ROUNDS - 1 && G.raceEnd ? ' · Sırada 🔥 Final (2x puan)' : ''}` : 'Son soru bitti!'}</div>
       <div class="race">${lanes.map((l, i) => `<div class="lane ${l.team ? 'tlane' : ''}" style="${l.team ? '--tc:' + l.color : ''}">
-        <div class="lname"><span class="rk">${i === 0 && l.score > 0 ? '👑' : i + 1}</span>${esc(l.label)}</div>
+        <div class="lname"><span class="rk">${i === 0 && l.score > 0 ? '👑' : i + 1}</span>${esc(l.label)}${l.p && l.p.streak >= 3 ? ' <span title="seri">🔥' + l.p.streak + '</span>' : ''}${l.p && l.p.pid === leaderPid() ? ' 🎯' : ''}</div>
         <div class="track"><div class="finish">🏁</div>
-          <div class="runner" data-to="${pos(l.score)}" style="left:${pos(l.prev)}%">${l.team ? `<span class="av" style="--c:${l.color}">${l.icon}</span>` : av(l.p)}<span class="rs">${fmt(l.score)}${l.delta ? ` <b>+${fmt(l.delta)}</b>` : ''}</span></div>
-        </div></div>`).join('')}</div>`;
+          <div class="runner" data-to="${pos(l.score)}" style="left:${pos(l.prev)}%">${l.team ? `<span class="av" style="--c:${l.color}">${l.icon}</span>` : av(l.p)}<span class="rs">${fmt(l.score)}${l.delta ? ` <b${l.delta < 0 ? ' style="color:#ff6b7a"' : ''}>${sg(l.delta)}</b>` : ''}</span></div>
+        </div></div>`).join('')}</div>
+      ${G.raceEnd && G.awards && G.awards.length ? `<div class="awards">${G.awards.map((a, i) => `<div class="award fadeup" style="animation-delay:${.8 + i * .35}s"><span class="ic">${a.ic}</span><div><b>${a.t}</b><br>${esc(H.players.get(a.p)?.name || '')}${a.x ? ' · ' + a.x : ''}</div></div>`).join('')}</div>` : ''}`;
   }
   if (ph === 'board') {
     let b;
@@ -858,12 +949,17 @@ function phoneView(v) {
     } else if (P.local.kind && HAMLE[P.local.kind].atk) {
       const hm = HAMLE[P.local.kind];
       h = `<div class="phcenter" style="justify-content:flex-start"><div class="phbig">${hm.ic} ${hm.nm}: kime?</div>
-        <div class="targets">${v.targets.sort((a, b) => b.score - a.score).map(t => `<button class="target" data-target="${t.pid}">${av(t)} ${esc(t.name)} <span style="margin-left:auto;color:var(--gold)">${fmt(t.score)}</span></button>`).join('')}</div>
+        <div class="targets">${v.targets.sort((a, b) => b.score - a.score).map(t => `<button class="target" data-target="${t.pid}">${av(t)} ${esc(t.name)}${t.lead ? ' 🎯 2x' : ''} <span style="margin-left:auto;color:var(--gold)">${fmt(t.score)}</span></button>`).join('')}</div>
         <button class="btn ghost" id="back" style="font-size:16px;padding:8px 16px">← Geri</button></div>`;
     } else {
       h = `<div class="phcenter" style="justify-content:flex-start"><div class="phbig">⚡ Bir hamle seç!</div><div class="phmut">Önceki soruda öne çıktın, şimdi sıra sende.</div>
         <div class="hamlegrid">${Object.entries(HAMLE).filter(([k, hm]) => hm.atk ? v.targets.length : true).map(([k, hm]) => `<button class="hcard ${hm.atk ? '' : 'self'}" data-kind="${k}"><div class="ic">${hm.ic}</div><div class="nm">${hm.nm}</div><div class="ds">${hm.ds}</div></button>`).join('')}</div></div>`;
     }
+  } else if (ph === 'bet') {
+    const sc = v.me.score, st = pct => fmt(Math.round(sc * pct / 100 / 10) * 10);
+    if (v.bet || P.local.bet) h = `<div class="phcenter"><div class="result pop">🔒</div><div class="phbig">Bahsin kilitlendi!</div><div class="phmut">%${v.bet || P.local.bet} ortada. Son soru geliyor…</div></div>`;
+    else h = `<div class="phcenter" style="justify-content:flex-start"><div class="phbig">🎰 Final Düellosu</div><div class="phmut">Son soru: ${v.cat.icon} ${esc(v.cat.name)}<br>Bilirsen kazanırsın, bilemezsen kaybedersin.</div>
+      <div class="votebtns">${[[10, '🙂 Temkinli'], [30, '😎 Cesur'], [50, '🤑 Kumarbaz']].map(([p, n]) => `<button class="votebtn" data-bet="${p}">${n}<span style="margin-left:auto;color:var(--gold)">±${st(p)}</span></button>`).join('')}</div></div>`;
   } else if (ph === 'fxshow') {
     const hits = v.hitBy || [];
     h = `<div class="phcenter"><div class="result pop">${hits.length ? '😱' : '👀'}</div>
@@ -873,7 +969,8 @@ function phoneView(v) {
     h = phoneQuestion(v);
   } else if (ph === 'reveal') {
     h = `<div class="phcenter"><div class="result pop">${v.gain > 0 ? '🎉' : (v.answered ? '😬' : '⏰')}</div>
-      <div class="phbig">${v.gain > 0 ? '+' + fmt(v.gain) + ' puan' : (v.answered ? (v.qtype === 'c' ? 'Yanlış!' : 'Puan yok') : 'Süre doldu')}</div>
+      ${v.streakBonus ? `<div class="pill" style="font-size:18px">🔥 ${v.streak} seri! +${fmt(v.streakBonus)} bonus</div>` : ''}${v.betDelta ? `<div class="pill" style="font-size:18px">🎰 Düello: ${sg(v.betDelta)}</div>` : ''}
+      <div class="phbig">${v.gain !== 0 ? sg(v.gain) + ' puan' : (v.answered ? (v.qtype === 'c' ? 'Yanlış!' : 'Puan yok') : 'Süre doldu')}</div>
       ${v.qtype === 'n' && v.myAns ? `<div class="phmut">Senin tahminin: ${esc(v.myAns)}</div>` : ''}
       <div class="phmut">Doğru cevap: <b style="color:#fff">${esc(v.correctText)}</b></div>
       <div class="pill" style="font-size:18px">${v.mode === 'team' ? (v.rank === 1 ? 'Takımın önde 💪' : 'Takımın geride, yetiş! 🏃') : `Sıran: ${v.rank}/${v.n}`}</div></div>`;
@@ -885,7 +982,7 @@ function phoneView(v) {
       <div class="phmut">${v.mode === 'team' ? '' : 'Sıran: ' + v.rank + '/' + v.n + ' · '}${fmt(v.me.score)} puan</div><div class="phmut">Mutlu yıllar! 🎆</div></div>`;
     if (won && P.lastEndKey !== P.key + v.gid) { P.lastEndKey = P.key + v.gid; confetti(80); vibrate([100, 50, 100, 50, 200]); }
   }
-  app.innerHTML = `<div class="ph">${phTop(v)}${['vote', 'hamle', 'question'].includes(ph) ? phTimer(v) : ''}${h}</div>`;
+  app.innerHTML = `<div class="ph">${phTop(v)}${['vote', 'hamle', 'bet', 'question'].includes(ph) ? phTimer(v) : ''}${h}</div>`;
   phoneTimerStart(v);
   bindPhone(v);
   if (ph === 'question') applyFx(v);
@@ -900,7 +997,7 @@ function phoneQuestion(v) {
       <div class="phmut">Diğerlerini bekliyoruz… ⏳</div></div>`;
   }
   const flip = v.fx.includes('flip') ? 'rot' : '';
-  const head = `<div class="phmut" style="text-align:center">${v.cat.icon} Soru ${v.qNo}/${v.totalQ}${v.double ? ' · ✨ 2x' : ''}${v.final ? ' · 🔥 2x' : ''}</div>
+  const head = `<div class="phmut" style="text-align:center">${v.cat.icon} Soru ${v.qNo}/${v.totalQ}${v.double ? ' · ✨ 2x' : ''}${v.final ? ' · 🔥 2x' : ''}${v.streak >= 2 ? ' · 🔥 seri ' + v.streak : ''}</div>
     <div style="font-size:19px;font-weight:700;text-align:center;line-height:1.25">${esc(v.text)}</div>`;
   if (v.qtype === 'c') {
     L.order = L.order || [0, 1, 2, 3];
@@ -925,6 +1022,7 @@ function bindPhone(v) {
     else s({ t: 'hamle', kind: k });
   });
   app.querySelectorAll('[data-target]').forEach(b => b.onclick = () => { vibrate(30); s({ t: 'hamle', kind: P.local.kind, target: b.dataset.target }); });
+  app.querySelectorAll('[data-bet]').forEach(b => b.onclick = () => { vibrate(30); P.local.bet = +b.dataset.bet; s({ t: 'bet', pct: +b.dataset.bet }); phoneView(P.view); });
   const bk = document.getElementById('back'); if (bk) bk.onclick = () => { P.local.kind = null; phoneView(P.view); };
   app.querySelectorAll('[data-ans]').forEach(b => b.onclick = () => {
     if (P.local.sent || P.blocked()) return;
@@ -977,19 +1075,19 @@ function applyFx(v) {
   P.fxKey = v.key;
   if (fx.length) vibrate([200, 80, 200]);
   if (fx.includes('ice')) {
-    let n = ICE_TAPS;
+    const TAPS = v.fxHard ? ICE_TAPS * 2 : ICE_TAPS; let n = TAPS;
     const d = document.createElement('div'); d.className = 'fx-ice';
-    d.innerHTML = `<div class="crack" style="opacity:0"></div><div class="ic">🧊</div><div class="t">Donduruldun!</div><div class="n">Kırmak için <b>${n}</b> kez dokun</div>`;
+    d.innerHTML = `<div class="crack" style="opacity:0"></div><div class="ic">🧊</div><div class="t">${v.fxHard ? '🎯 Lider hedefte! ' : ''}Donduruldun!</div><div class="n">Kırmak için <b>${n}</b> kez dokun</div>`;
     d.addEventListener('pointerdown', () => {
       n--; vibrate(15); d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake');
-      d.querySelector('.crack').style.opacity = String(1 - n / ICE_TAPS);
+      d.querySelector('.crack').style.opacity = String(1 - n / TAPS);
       d.querySelector('.n').innerHTML = n > 0 ? `Kırmak için <b>${n}</b> kez dokun` : 'Kırıldı!';
-      if (n <= 0) { d.remove(); if (fx.includes('snow')) snowFx(); }
+      if (n <= 0) { d.remove(); if (fx.includes('snow')) snowFx(v.fxHard); }
     });
     document.body.appendChild(d);
-  } else if (fx.includes('snow')) snowFx();
+  } else if (fx.includes('snow')) snowFx(v.fxHard);
 }
-function snowFx() {
+function snowFx(hard) {
   const wrap = document.createElement('div'); wrap.className = 'fx-snow';
   const cv = document.createElement('canvas'); const dpr = Math.min(2, devicePixelRatio || 1);
   cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; cv.style.width = '100%'; cv.style.height = '100%';
@@ -1016,7 +1114,7 @@ function snowFx() {
       const sc = s.getContext('2d'); sc.drawImage(cv, 0, 0, W, Hh);
       const d = sc.getImageData(0, 0, W, Hh).data; let clear = 0;
       for (let i = 3; i < d.length; i += 4) if (d[i] < 60) clear++;
-      if (clear / (W * Hh) > .62) { wrap.style.transition = 'opacity .3s'; wrap.style.opacity = 0; setTimeout(() => wrap.remove(), 300); }
+      if (clear / (W * Hh) > (hard ? .85 : .62)) { wrap.style.transition = 'opacity .3s'; wrap.style.opacity = 0; setTimeout(() => wrap.remove(), 300); }
     }
   };
   cv.addEventListener('pointerdown', e => { last = null; erase(e); cv.setPointerCapture(e.pointerId); });
